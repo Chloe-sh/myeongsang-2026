@@ -53,6 +53,8 @@
   .letter .pick mark { background: none; color: var(--blue); }
   .letter .body { white-space: pre-wrap; overflow-wrap: anywhere; }
   .letter .foot { display:flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 2.1em; }
+  .letter .meta { display:flex; align-items: baseline; gap: 14px; }
+  .letter .edit { padding: 0; border: 0; background: none; color: var(--blue); font-size: .78em; text-decoration: underline; text-underline-offset: .28em; }
   .letter .date { color: var(--sub); font-size: .78em; font-variant-numeric: tabular-nums; }
   .letter.new { animation: arrive .5s ease-out; }
   @keyframes arrive { from { opacity: 0; transform: translateY(-8px) } to { opacity: 1; transform: none } }
@@ -96,7 +98,7 @@
   <div class="demo" id="demo" hidden>시안입니다. 지금 남기는 편지는 이 기기에서만 보입니다.</div>
   <nav id="nav" aria-label="받는 사람"></nav>
   <main id="list"></main>
-  <footer>편지를 고치거나 지우고 싶으면 김선희에게 알려 주세요.</footer>
+  <footer>내가 쓴 편지는 쓴 기기에서 "고치기"를 눌러 고칠 수 있습니다. 다른 기기에서 고치거나 지우고 싶으면 김선희에게 알려 주세요.</footer>
 </div>
 
 <script>
@@ -124,6 +126,18 @@ const PEOPLE = [
 const MAX = { word: 40, body: 1000, from: 20 };
 
 /* ── 저장소: 서버(구글 시트) 또는 시안용 로컬 ───────── */
+/* 내가 이 기기에서 쓴 편지만 고칠 수 있도록, 편지마다 받은 열쇠를 이 기기에 보관 */
+const keys = {
+  all() { try { return JSON.parse(localStorage.getItem("letter-keys") || "{}"); } catch (e) { return {}; } },
+  get(id) { return this.all()[id]; },
+  set(id, k) { try { const a = this.all(); a[id] = k; localStorage.setItem("letter-keys", JSON.stringify(a)); } catch (e) {} }
+};
+async function post(data) {
+  const r = await fetch(API_URL, { method:"POST", headers:{ "Content-Type":"text/plain;charset=utf-8" }, body: JSON.stringify(data) });
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error || "save failed");
+  return j;
+}
 const store = API_URL ? {
   async list() {
     const r = await fetch(API_URL + "?t=" + Date.now());
@@ -131,18 +145,22 @@ const store = API_URL ? {
     if (!j.ok) throw new Error(j.error || "list failed");
     return j.letters;
   },
-  async add(letter) {
-    const r = await fetch(API_URL, { method:"POST", headers:{ "Content-Type":"text/plain;charset=utf-8" }, body: JSON.stringify(letter) });
-    const j = await r.json();
-    if (!j.ok) throw new Error(j.error || "save failed");
-    return j.letter;
-  }
+  async add(letter) { const j = await post(letter); if (j.key) keys.set(j.letter.id, j.key); return j.letter; },
+  async edit(change) { return (await post(Object.assign({ action: "edit" }, change))).letter; }
 } : {
   async list() { try { return JSON.parse(localStorage.getItem("demo-letters") || "[]"); } catch (e) { return []; } },
   async add(letter) {
     const saved = Object.assign({ id: "d" + Date.now(), ts: new Date().toISOString() }, letter);
     try { const all = await this.list(); all.push(saved); localStorage.setItem("demo-letters", JSON.stringify(all)); } catch (e) {}
+    keys.set(saved.id, "demo");
     return saved;
+  },
+  async edit(change) {
+    const all = await this.list(), i = all.findIndex(l => l.id === change.id);
+    if (i < 0) throw new Error("not found");
+    Object.assign(all[i], { word: change.word, body: change.body, from: change.from, edited: new Date().toISOString() });
+    try { localStorage.setItem("demo-letters", JSON.stringify(all)); } catch (e) {}
+    return all[i];
   }
 };
 
@@ -163,7 +181,14 @@ function letterCard(l, fresh) {
   c.append(pick);
   if (l.body) c.append($("p", "body", l.body));
   const foot = $("div", "foot");
-  foot.append($("span", "date", fmtDate(l.ts)), $("span", "sign", l.from + " 드림"));
+  const left = $("span", "meta");
+  left.append($("span", "date", fmtDate(l.ts) + (l.edited ? " 고침" : "")));
+  if (keys.get(l.id)) {
+    const eb = $("button", "edit", "고치기"); eb.type = "button";
+    eb.addEventListener("click", () => ui[l.to].edit(l));
+    left.append(eb);
+  }
+  foot.append(left, $("span", "sign", l.from + " 드림"));
   c.append(foot);
   return c;
 }
@@ -191,13 +216,13 @@ function build() {
     open.addEventListener("click", () => { form.hidden = false; open.hidden = true; form.querySelector("textarea").focus(); });
     const head = $("div", "phead"); head.append(h); if (!p.noRecord) head.append(rec); words.hidden = !p.words.length; sec.append(head, words, empty, box, open, form);
     list.append(sec);
-    ui[p.id] = { letters: box, empty, cnt };
+    ui[p.id] = { letters: box, empty, cnt, edit: form.startEdit };
   });
 }
 
 function buildForm(p, openBtn) {
   const f = $("form"); f.hidden = true; f.noValidate = true;
-  let picked = "";
+  let picked = "", editing = null;
 
   const g1 = $("div"); g1.append($("p", "lab", p.name + " 님은 이것이 딱!"));
   const picks = $("div", "picks");
@@ -221,7 +246,23 @@ function buildForm(p, openBtn) {
   const row = $("div", "row");
   const send = $("button", "send", "편지 남기기"); send.type = "submit";
   const cancel = $("button", "cancel", "닫기"); cancel.type = "button";
-  cancel.addEventListener("click", () => { f.hidden = true; openBtn.hidden = false; msg.textContent = ""; });
+  const reset = () => {
+    editing = null; send.textContent = "편지 남기기";
+    ta.value = ""; other.value = "";
+    picks.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", "false"));
+    if (p.words.length) { picked = ""; other.hidden = true; } else { picked = "__other"; other.hidden = false; }
+    msg.textContent = ""; f.hidden = true; openBtn.hidden = false;
+  };
+  cancel.addEventListener("click", () => { if (editing) reset(); else { f.hidden = true; openBtn.hidden = false; msg.textContent = ""; } });
+  f.startEdit = l => {
+    editing = l; send.textContent = "고친 편지 남기기"; msg.textContent = "";
+    const btn = [...picks.querySelectorAll("button")].find(b => b !== ob && b.textContent === l.word);
+    picks.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b === (btn || ob)));
+    if (btn) { picked = l.word; other.hidden = true; other.value = ""; } else { picked = "__other"; other.hidden = false; other.value = l.word; }
+    ta.value = l.body || ""; from.value = l.from;
+    f.hidden = false; openBtn.hidden = true;
+    f.scrollIntoView({ block: "center" }); ta.focus();
+  };
   row.append(send, cancel);
   f.append(g1, g2, g3, msg, row);
 
@@ -231,19 +272,28 @@ function buildForm(p, openBtn) {
     const body = ta.value.trim(), who = from.value.trim();
     if (!word) { msg.textContent = "\"이것이 딱!\" 하나를 골라 주세요."; return; }
     if (!who)  { msg.textContent = "보내는 사람 이름을 적어 주세요."; from.focus(); return; }
-    send.disabled = true; msg.textContent = "편지를 넣는 중입니다…";
+    send.disabled = true; msg.textContent = editing ? "고친 편지를 넣는 중입니다…" : "편지를 넣는 중입니다…";
     try {
+      if (editing) {
+        const id = editing.id;
+        const saved = await store.edit({ id, key: keys.get(id), word, body, from: who });
+        const i = letters.findIndex(l => l.id === id);
+        if (i >= 0) letters[i] = Object.assign({}, letters[i], saved);
+        renderLetters(p.id);
+        reset();
+        const idx = letters.filter(l => l.to === p.id).findIndex(l => l.id === id);
+        const card = ui[p.id].letters.children[idx]; if (card) card.scrollIntoView({ block: "center" });
+        return;
+      }
       const saved = await store.add({ to: p.id, word, body, from: who });
       try { localStorage.setItem("letter-from", who); } catch (e2) {}
       letters.push(saved);
       renderLetters(p.id);
+      reset();
       const last = ui[p.id].letters.lastElementChild; if (last) { last.classList.add("new"); last.scrollIntoView({ block: "center" }); }
-      ta.value = ""; other.value = ""; if (p.words.length) { picked = ""; other.hidden = true; }
-      picks.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", "false"));
       document.querySelectorAll('input[id$="-from"]').forEach(i => { if (!i.value) i.value = who; });
-      msg.textContent = ""; f.hidden = true; openBtn.hidden = false;
     } catch (err) {
-      msg.textContent = "편지를 넣지 못했습니다. 잠시 뒤 다시 눌러 주세요. 적은 글은 그대로 있습니다.";
+      msg.textContent = editing ? "편지를 고치지 못했습니다. 잠시 뒤 다시 눌러 주세요. 적은 글은 그대로 있습니다." : "편지를 넣지 못했습니다. 잠시 뒤 다시 눌러 주세요. 적은 글은 그대로 있습니다.";
     } finally { send.disabled = false; }
   });
   return f;
