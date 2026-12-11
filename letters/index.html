@@ -38,8 +38,7 @@
   .person h2 { font-size: 1.3em; font-weight: 600; letter-spacing: -.01em; line-height: 1.35; margin: 0; }
   .rec { font-size: .78em; color: var(--sub); white-space: nowrap; }
   .words { list-style:none; padding:0; margin: 6px 0 28px; display:flex; flex-wrap:wrap; color: var(--sub); font-size: .9em; }
-  .words[hidden] { display:none; }
-  .person h2 + .empty, .phead + .empty { margin-top: 14px; }
+  .words[hidden] { display:block; height:0; margin: 0 0 18px; overflow:hidden; }
   .words li + li::before { content: ","; margin-right: .4em; }
   .empty { color: var(--sub); font-size: .85em; margin: 0 0 20px; }
   .letters { display:grid; gap: 20px; margin: 0 0 28px; }
